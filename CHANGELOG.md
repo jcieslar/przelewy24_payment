@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.1.0
+## 2.0.1
 
 Several Przelewy24 accounts in one app, and subscription maintenance.
 Existing apps: run `bin/rails generate przelewy24_payment:upgrade && bin/rails db:migrate`.

@@ -5,12 +5,12 @@ require "rails/generators/active_record"
 
 module Przelewy24Payment
   module Generators
-    # Adds the columns introduced in 2.1 to tables created by an older install generator.
+    # Adds the columns introduced in 2.0.1 to tables created by an older install generator.
     class UpgradeGenerator < Rails::Generators::Base
       include Rails::Generators::Migration
 
       source_root File.expand_path("templates", __dir__)
-      desc "Adds the Przelewy24Payment 2.1 columns (account per payment, subscription status_url)."
+      desc "Adds the Przelewy24Payment 2.0.1 columns (account per payment, subscription status_url)."
 
       def self.next_migration_number(dirname)
         ActiveRecord::Generators::Base.next_migration_number(dirname)

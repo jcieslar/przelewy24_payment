@@ -465,7 +465,7 @@ bin/rails generate przelewy24_payment:upgrade
 bin/rails db:migrate
 ```
 
-This adds `merchant_id`, `pos_id` and `new_payment_method` to `przelewy24_payments` and `status_url`, `merchant_id`, `pos_id` to `przelewy24_subscriptions`. 2.1 runs without them (the account is simply not recorded), but `status_url:` and `update_payment_method!` need them. Behavior changes: a payable with only unpaid attempts can now be destroyed (before: `DeleteRestrictionError`), and webhook signatures are checked after the payment lookup, so an unknown `sessionId` answers `404` even when the signature is wrong.
+This adds `merchant_id`, `pos_id` and `new_payment_method` to `przelewy24_payments` and `status_url`, `merchant_id`, `pos_id` to `przelewy24_subscriptions`. 2.0.1 runs without them (the account is simply not recorded), but `status_url:` and `update_payment_method!` need them. Behavior changes: a payable with only unpaid attempts can now be destroyed (before: `DeleteRestrictionError`), and webhook signatures are checked after the payment lookup, so an unknown `sessionId` answers `404` even when the signature is wrong.
 
 ## Upgrading from 0.x / 1.x
 
