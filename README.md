@@ -363,34 +363,47 @@ One app can use many Przelewy24 merchant accounts at once (e.g. every tenant wit
 
 **Per-account configuration.** Build it with `Configuration.for_account`. Credentials come only from the arguments, never from ENV, and a blank one raises `ConfigurationError`. Every other setting (`environment`, `url_options`, `allowed_ips`, country, language, timeouts, logger, `max_failed_attempts`, `retry_interval`) is copied from the global configuration (or `base:`). Callbacks, `parent_controller` and `configuration_for` are always read from the global configuration.
 
+Store one row per account a tenant has used, and keep the row when the tenant switches to another account. Payments and subscriptions registered on the old account still need its keys for webhooks, refunds and renewals.
+
 ```ruby
-config = Przelewy24Payment::Configuration.for_account(
-  merchant_id: school.p24_merchant_id, pos_id: school.p24_pos_id,   # pos_id defaults to merchant_id
-  api_key: school.p24_api_key, crc_key: school.p24_crc_key
-)
-config.environment = :sandbox   # optional per-account override
+class Przelewy24Account < ApplicationRecord   # school_id, merchant_id (unique), pos_id, api_key, crc_key
+  belongs_to :school
+  encrypts :api_key, :crc_key
+
+  def przelewy24_configuration
+    Przelewy24Payment::Configuration.for_account(
+      merchant_id: merchant_id, pos_id: pos_id,   # pos_id defaults to merchant_id
+      api_key: api_key, crc_key: crc_key
+    ).tap { |config| config.environment = :sandbox if sandbox? }   # optional per-account override
+  end
+end
 ```
 
 **Resolver.** Tell the gem which account a record belongs to; return `nil` for the global account:
 
 ```ruby
 config.configuration_for = lambda do |record|
-  # Payments and subscriptions remember their account: use it when known.
+  # Payments and subscriptions remember their account, and a renewal starts with its subscription's.
+  # Look it up among all accounts, not only the school's current one.
   merchant_id = record.try(:merchant_id)
-  next School.find_by(p24_merchant_id: merchant_id)&.przelewy24_configuration if merchant_id  # nil => global
+  next Przelewy24Account.find_by(merchant_id: merchant_id)&.przelewy24_configuration if merchant_id  # nil => global
 
   school = case record
            when Przelewy24Payment::Payment then record.business_owner&.school
            when Przelewy24Payment::Subscription then record.owner&.school
            when Order then record.school   # the payable/owner you pass to start!
            end
-  school&.przelewy24_configuration   # nil => global (platform) account
+  school&.current_przelewy24_account&.przelewy24_configuration   # nil => global (platform) account
 end
 ```
 
+Read `record.merchant_id` first. A resolver that only looks at the owner sends renewals of a school that switched accounts to the new account, where the stored card or alias does not exist, so they are refused. Never accept the global account's `merchant_id` in `Przelewy24Account`. The resolver would then give that row's keys to every payment of the global account.
+
 The record is a `Payment`, a `Subscription`, or the payable/owner you pass to `Payment.start!` / `Subscription.start!`. It is used by `Payment.start!`, `Subscription.start!`, `#charge!`, `Subscription.charge_due!` and `ChargeDueSubscriptionsJob`, renewals (`register_and_charge!`), `charge_blik_code!`, `charge_blik_alias!`, `charge_card!`, `settle!`, `reconcile!`, `redirect_url` (gateway host of the account's environment), `Refund.request!`, the card reference lookup on activation, and the signature checks of both webhooks. An explicit `client:` argument always wins. `Przelewy24Payment.configuration_for(record)` and `Przelewy24Payment.client_for(record)` give you the same resolution. A resolver that raises makes the webhook answer `500` (Przelewy24 retries) and counts as a failed charge in `charge!`.
 
-**Which account registered a payment.** `payment.merchant_id` and `payment.pos_id` are stored at registration, so the resolver can find the right keys even after a tenant rotates keys or switches accounts. A subscription stores the account that holds its card reference or BLIK alias in `subscription.merchant_id` / `pos_id`; those references only work on that account, so a renewal resolved to a different merchant is refused (counted as a failed charge) and the customer has to `update_payment_method!` on the new account. Keep the old account resolvable for webhooks of payments it registered.
+**Which account a payment belongs to.** `payment.merchant_id` and `payment.pos_id` are stored at registration, so the resolver can find the right keys even after a tenant rotates keys or switches accounts. A subscription stores the account that holds its card reference or BLIK alias in `subscription.merchant_id` / `pos_id`, because those references only work on that account. Each renewal payment starts with the subscription's `merchant_id` and `pos_id`, so the resolver above charges it on that account. A renewal resolved to a different merchant (a resolver that ignores `merchant_id`, or an explicit `client:`) is refused and counts as a failed charge.
+
+**Moving a subscription to another account.** Call `update_payment_method!(payment_method:, client: Przelewy24Payment::Client.new(new_account.przelewy24_configuration))`. When that payment is verified, the new card reference or alias and its account replace the old ones, and later renewals charge the new account. Without `client:` the update goes to the account the resolver returns for the subscription. With the resolver above, that is the account in `subscription.merchant_id`.
 
 **Webhooks.** The engine looks the payment up by `sessionId` first and checks the signature and `merchantId` with that payment's account. Callbacks are global; route inside them with `payment.business_owner`:
 
@@ -465,7 +478,7 @@ bin/rails generate przelewy24_payment:upgrade
 bin/rails db:migrate
 ```
 
-This adds `merchant_id`, `pos_id` and `new_payment_method` to `przelewy24_payments` and `status_url`, `merchant_id`, `pos_id` to `przelewy24_subscriptions`. 2.0.1 runs without them (the account is simply not recorded), but `status_url:` and `update_payment_method!` need them. Behavior changes: a payable with only unpaid attempts can now be destroyed (before: `DeleteRestrictionError`), and webhook signatures are checked after the payment lookup, so an unknown `sessionId` answers `404` even when the signature is wrong.
+This adds `merchant_id`, `pos_id` and `new_payment_method` to `przelewy24_payments` and `status_url`, `merchant_id`, `pos_id` to `przelewy24_subscriptions`. The gem runs without them (the account is simply not recorded), but `status_url:` and `update_payment_method!` need them. Behavior changes: a payable with only unpaid attempts can now be destroyed (before: `DeleteRestrictionError`), and webhook signatures are checked after the payment lookup, so an unknown `sessionId` answers `404` even when the signature is wrong.
 
 ## Upgrading from 0.x / 1.x
 

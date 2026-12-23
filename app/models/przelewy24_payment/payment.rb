@@ -36,10 +36,15 @@ module Przelewy24Payment
       stale(older_than: older_than).find_each.count(&:expire!)
     end
 
-    # Builds the pending payment for the next period of a subscription.
+    # Builds the pending payment for the next period of a subscription. It starts
+    # with the subscription's account (the one holding the stored card or alias),
+    # so a resolver that reads record.merchant_id charges that account even after
+    # the owner switched to another one.
     def self.create_for!(subscription)
       create!(payable: subscription, amount: subscription.amount, currency: subscription.currency,
-              session_id: SecureRandom.alphanumeric(16).upcase)
+              session_id: SecureRandom.alphanumeric(16).upcase) do |payment|
+        payment.record_account(subscription) if subscription.try(:merchant_id)
+      end
     end
 
     # Creates a payment with a fresh session id, registers it at Przelewy24
@@ -89,13 +94,15 @@ module Przelewy24Payment
     # Subscription#update_payment_method!.
     def updates_payment_method? = try(:new_payment_method).present?
 
-    # Remembers which account registered the payment, so webhooks and refunds
-    # can pick the right keys later. No-op until the 2.1 columns are migrated.
-    def record_account(configuration)
+    # Remembers the account of the payment (anything with merchant_id and pos_id:
+    # the Configuration that registers it, or the subscription it renews), so the
+    # resolver, webhooks and refunds pick the right keys. No-op until the 2.1
+    # columns are migrated.
+    def record_account(account)
       return unless has_attribute?(:merchant_id)
 
-      self.merchant_id = configuration.merchant_id
-      self.pos_id = configuration.pos_id
+      self.merchant_id = account.merchant_id
+      self.pos_id = account.pos_id
     end
 
     # Closes an abandoned attempt. For a subscription this counts as a failed charge.

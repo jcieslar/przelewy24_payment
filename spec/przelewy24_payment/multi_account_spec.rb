@@ -170,6 +170,57 @@ RSpec.describe "multiple Przelewy24 accounts" do
       expect(subscription.przelewy24_payments.last.status).to eq("failed")
     end
 
+    context "when the owner has switched to another account" do
+      let(:accounts) do
+        { 999 => school, 777 => Przelewy24Payment::Configuration.for_account(merchant_id: 777, api_key: "new-key", crc_key: "new-crc") }
+      end
+
+      # Shaped like the README resolver: the record's own account, else the owner's current one (777).
+      before do
+        known = accounts
+        Przelewy24Payment.configuration.configuration_for = ->(record) { known[record.try(:merchant_id) || 777] }
+      end
+
+      # Stubs one account only: a request to any other account raises.
+      def stub_account(merchant_id, api_key)
+        auth = [ merchant_id.to_s, api_key ]
+        stub_request(:post, "#{base}/transaction/register").with(basic_auth: auth).to_return(reply({ data: { token: "T" } }))
+        stub_request(:put, "#{base}/transaction/verify").with(basic_auth: auth).to_return(reply({ data: { status: "success" } }))
+        stub_request(:get, "#{base}/card/info/777").with(basic_auth: auth).to_return(reply({ data: { refId: "REF#{merchant_id}" } }))
+        stub_request(:post, "#{base}/card/charge").with(basic_auth: auth).to_return(reply({ data: { orderId: 1 } }))
+      end
+
+      { "an earlier account of the owner" => [ 999, "school-key" ], "the global account" => [ 12_345, "api-key" ] }
+        .each do |name, (merchant_id, api_key)|
+          it "charges renewals of a method stored on #{name} there" do
+            stub_account(merchant_id, api_key)
+            subscription.update!(merchant_id: merchant_id, pos_id: merchant_id)
+
+            expect(subscription.charge!).to have_attributes(status: "pending", token: "T", merchant_id: merchant_id)
+            expect(subscription.reload).to have_attributes(status: "active", failed_attempts: 0)
+          end
+        end
+
+      it "keeps a payment method update, and the renewals after it, on the subscription's account" do
+        stub_account(999, "school-key")
+        subscription.update!(merchant_id: 999, pos_id: 999, status: "past_due", failed_attempts: 1)
+
+        settle(subscription.update_payment_method!(payment_method: :card))
+        expect(subscription.reload).to have_attributes(status: "active", method_ref: "REF999", merchant_id: 999)
+        expect(subscription.charge!).to have_attributes(status: "pending", merchant_id: 999)
+        expect(subscription.reload).to have_attributes(status: "active", failed_attempts: 0)
+      end
+
+      it "moves to another account with a payment method update registered there" do
+        stub_account(777, "new-key")
+        subscription.update!(merchant_id: 999, pos_id: 999)
+
+        settle(subscription.update_payment_method!(payment_method: :card, client: Przelewy24Payment::Client.new(accounts[777])))
+        expect(subscription.reload).to have_attributes(method_ref: "REF777", merchant_id: 777)
+        expect(subscription.charge!).to have_attributes(status: "pending", merchant_id: 777)
+      end
+    end
+
     it "sends the first payment to the given status url and stores it" do
       register = stub_request(:post, "#{base}/transaction/register")
                  .with { |req| JSON.parse(req.body)["urlStatus"] == "https://app.test/p24" }

@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.0.2
+
+- Fix: a renewal payment (`Payment.create_for!`, used by `Subscription#charge!` and `.charge_due!`)
+  starts with the subscription's `merchant_id` and `pos_id` (columns). A resolver that reads `record.merchant_id`
+  now charges renewals on the account holding the card reference or BLIK alias. Before, it fell back to the
+  owner's current account after the owner switched accounts, the renewal was refused, and the subscription
+  was canceled after `max_failed_attempts`. A renewal resolved to a different merchant is still refused.
+- README: the resolver example looks the account up among every account a tenant has used
+  (`Przelewy24Account`), not only the current one. The README also shows how to move a subscription to another
+  account with `update_payment_method!(client:)`.
+
 ## 2.0.1
 
 Several Przelewy24 accounts in one app, and subscription maintenance.
