@@ -1,7 +1,7 @@
 PATH
   remote: .
   specs:
-    przelewy24_payment (2.0.0)
+    przelewy24_payment (2.1.0)
       faraday (~> 2.0)
       rails (>= 7.1, < 9.0)
 

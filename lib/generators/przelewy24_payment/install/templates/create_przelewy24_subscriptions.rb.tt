@@ -20,6 +20,9 @@ class CreatePrzelewy24Subscriptions < ActiveRecord::Migration<%= migration_versi
       t.datetime :last_charged_at
       t.datetime :canceled_at
       t.string :cancel_reason
+      t.string :status_url
+      t.bigint :merchant_id
+      t.bigint :pos_id
       t.timestamps
     end
 

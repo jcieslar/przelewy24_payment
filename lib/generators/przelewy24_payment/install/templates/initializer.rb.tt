@@ -40,6 +40,17 @@ Przelewy24Payment.configure do |config|
   # config.max_failed_attempts = 3
   # config.retry_interval = 1.day
 
+  # Several Przelewy24 accounts (e.g. one per tenant): return the account of a
+  # record, or nil for the global one above. The record is a Payment, a
+  # Subscription, or the payable/owner passed to start!. See the README.
+  # config.configuration_for = lambda do |record|
+  #   shop = Shop.for_przelewy24(record)   # your lookup
+  #   shop&.p24_merchant_id && Przelewy24Payment::Configuration.for_account(
+  #     merchant_id: shop.p24_merchant_id, pos_id: shop.p24_pos_id,
+  #     api_key: shop.p24_api_key, crc_key: shop.p24_crc_key
+  #   )
+  # end
+
   # Called once per payment, after Przelewy24 confirmed the transaction.
   config.on_payment_verified = ->(payment) { payment.payable.try(:payment_verified!) }
   config.on_payment_failed   = ->(payment) { payment.payable.try(:payment_failed!) }

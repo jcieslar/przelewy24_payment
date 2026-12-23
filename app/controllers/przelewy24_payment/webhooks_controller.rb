@@ -10,9 +10,13 @@ module Przelewy24Payment
     before_action :restrict_ip
 
     # POST /przelewy24/webhooks/status
+    # The payment is looked up first so the signature is checked with the keys
+    # of the account that registered it (config.configuration_for).
     def status
-      notification = Notification.new(webhook_params).verify!
-      payment = Payment.find_by!(session_id: notification.session_id)
+      raise InvalidNotificationError, "missing required fields" unless Notification.new(webhook_params).complete?
+
+      payment = Payment.find_by!(session_id: webhook_params["sessionId"].to_s)
+      notification = Notification.new(webhook_params, configuration: Przelewy24Payment.configuration_for(payment)).verify!
 
       payment.settle!(notification)
       payment.deliver_callbacks!
@@ -31,8 +35,10 @@ module Przelewy24Payment
 
     # POST /przelewy24/webhooks/refund
     def refund
-      notification = RefundNotification.new(webhook_params).verify!
-      refund = Refund.find_by!(refunds_uuid: notification.refunds_uuid)
+      raise InvalidNotificationError, "missing required fields" unless RefundNotification.new(webhook_params).complete?
+
+      refund = Refund.find_by!(refunds_uuid: webhook_params["refundsUuid"].to_s)
+      notification = RefundNotification.new(webhook_params, configuration: Przelewy24Payment.configuration_for(refund.payment)).verify!
 
       refund.update!(status: notification.success? ? "completed" : "failed")
       Instrumentation.instrument("refund_#{refund.status}", refund: refund)
@@ -50,7 +56,7 @@ module Przelewy24Payment
 
     # Raw JSON body is the source of truth; Rails-added keys are dropped.
     def webhook_params
-      request.request_parameters.except("controller", "action", "webhook")
+      @webhook_params ||= request.request_parameters.except("controller", "action", "webhook")
     end
 
     def restrict_ip

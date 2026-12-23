@@ -13,7 +13,8 @@ module Przelewy24Payment
     validates :status, inclusion: { in: STATUSES }
 
     # Requests a refund of a verified payment. Amount in decimal currency units.
-    def self.request!(payment:, amount:, description: nil, status_url: nil, client: Przelewy24Payment.client)
+    def self.request!(payment:, amount:, description: nil, status_url: nil,
+                      client: Przelewy24Payment.client_for(payment))
       raise Error, "payment is not verified" unless payment.verified?
 
       minor = Money.to_minor(amount)

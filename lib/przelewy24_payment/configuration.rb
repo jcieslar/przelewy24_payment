@@ -18,11 +18,48 @@ module Przelewy24Payment
     attr_accessor :default_country, :default_language, :url_options,
                   :open_timeout, :timeout, :logger, :allowed_ips,
                   :on_payment_verified, :on_payment_failed, :on_refund,
-                  :max_failed_attempts, :retry_interval, :parent_controller
+                  :max_failed_attempts, :retry_interval, :parent_controller,
+                  :configuration_for
     attr_reader :environment
 
-    def initialize
-      self.environment = ENV.fetch("PRZELEWY24_ENVIRONMENT", "sandbox")
+    # Configuration of one Przelewy24 account (e.g. a tenant's own shop) for
+    # apps that use several accounts at once. Credentials are taken only from
+    # the arguments, never from ENV, and a blank one raises ConfigurationError.
+    # Every other setting (environment, url_options, allowed_ips, country,
+    # language, timeouts, logger, subscription retries) is copied from `base`,
+    # the global configuration by default. Callbacks, parent_controller and
+    # configuration_for are global-only and always read from the global config.
+    def self.for_account(merchant_id:, api_key:, crc_key:, pos_id: nil, base: Przelewy24Payment.configuration)
+      missing = { merchant_id: merchant_id, api_key: api_key, crc_key: crc_key }.select { |_, value| value.blank? }.keys
+      raise ConfigurationError, "Przelewy24 account is missing: #{missing.join(', ')}" if missing.any?
+
+      config = new(env_fallback: false)
+      config.merchant_id = merchant_id
+      config.pos_id = pos_id
+      config.api_key = api_key
+      config.crc_key = crc_key
+      begin
+        config.merchant_id && config.pos_id
+      rescue ArgumentError, TypeError
+        raise ConfigurationError, "Przelewy24 merchant_id and pos_id must be numeric"
+      end
+
+      config.environment = base.environment
+      config.default_country = base.default_country
+      config.default_language = base.default_language
+      config.url_options = base.url_options.dup
+      config.allowed_ips = base.allowed_ips&.dup
+      config.open_timeout = base.open_timeout
+      config.timeout = base.timeout
+      config.logger = base.logger
+      config.max_failed_attempts = base.max_failed_attempts
+      config.retry_interval = base.retry_interval
+      config
+    end
+
+    def initialize(env_fallback: true)
+      @env_fallback = env_fallback
+      self.environment = env_fallback ? ENV.fetch("PRZELEWY24_ENVIRONMENT", "sandbox") : "sandbox"
       @default_country = "PL"
       @default_language = "pl"
       @url_options = {}
@@ -64,7 +101,7 @@ module Przelewy24Payment
       missing = ENV_KEYS.keys.reject { |key| key == :pos_id || value_for(key).present? }
       return self if missing.empty?
 
-      names = missing.map { |key| "#{key} (#{ENV_KEYS.fetch(key)})" }
+      names = missing.map { |key| @env_fallback ? "#{key} (#{ENV_KEYS.fetch(key)})" : key.to_s }
       raise ConfigurationError, "Przelewy24Payment is missing: #{names.join(', ')}"
     end
 
@@ -75,7 +112,10 @@ module Przelewy24Payment
     end
 
     def value_for(key)
-      instance_variable_get("@#{key}").presence || ENV[ENV_KEYS.fetch(key)].presence
+      value = instance_variable_get("@#{key}").presence
+      return value unless @env_fallback
+
+      value || ENV[ENV_KEYS.fetch(key)].presence
     end
   end
 end

@@ -29,6 +29,9 @@ ActiveRecord::Schema.define do
     t.json :payload
     t.datetime :verified_at
     t.datetime :notified_at
+    t.bigint :merchant_id
+    t.bigint :pos_id
+    t.string :new_payment_method
     t.timestamps
   end
   add_index :przelewy24_payments, :session_id, unique: true
@@ -53,6 +56,9 @@ ActiveRecord::Schema.define do
     t.datetime :last_charged_at
     t.datetime :canceled_at
     t.string :cancel_reason
+    t.string :status_url
+    t.bigint :merchant_id
+    t.bigint :pos_id
     t.timestamps
   end
 
