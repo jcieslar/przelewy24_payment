@@ -104,6 +104,7 @@ Missing credentials raise `Przelewy24Payment::ConfigurationError` on the first A
 | `parent_controller` | `"ActionController::API"` | class the webhook controller inherits from, see below |
 | `max_failed_attempts` | `3` | failed subscription charges before it is canceled |
 | `retry_interval` | `1.day` | wait before retrying a failed subscription charge |
+| `configuration_for` | `nil` | `->(record) { Configuration or nil }`, the account of a record when you use several, see [Several Przelewy24 accounts](#several-przelewy24-accounts) |
 
 ## Usage
 
@@ -172,7 +173,7 @@ A paid order can therefore never be left un-notified because of a transient erro
 
 | Status | Meaning |
 | --- | --- |
-| `200` | processed (also returned for duplicate notifications) |
+| `200` | processed (also returned for duplicate notifications, and when the payment's payable no longer exists: the callback is skipped and a warning logged) |
 | `400` | malformed or incomplete payload |
 | `401` | invalid signature |
 | `403` | IP not in `allowed_ips` |
@@ -321,7 +322,32 @@ Each charge creates a normal `Payment` (its `payable` is the subscription), regi
 
 **5. Cancel.** `subscription.cancel!(reason: "customer_request")` stops all future charges. Przelewy24 is not contacted (there is nothing to cancel there). If the customer revokes consent in their bank app, the next charge fails and the retry rules above apply.
 
-React to lifecycle changes with instrumentation events (`subscription_activated`, `subscription_renewed`, `subscription_past_due`, `subscription_canceled`):
+`cancel!` skips validations, so it is safe in the owner's `before_destroy` (and still works if the owner is already gone). Keep the subscription rows: a subscription with a verified payment cannot be destroyed (see [Deleting payables](#deleting-payables)).
+
+```ruby
+class Enrollment < ApplicationRecord
+  has_many :subscriptions, as: :owner, class_name: "Przelewy24Payment::Subscription"   # no dependent:
+  before_destroy { subscriptions.each { |s| s.cancel!(reason: "owner_destroyed") } }
+end
+```
+
+A charge already in flight when you cancel still settles. If it is verified, the payment is `verified`, `on_payment_verified` runs and the subscription stays `canceled` (no next charge). Check `payment.subscription.canceled?` in your callback and either honor the paid period or refund it with `Refund.request!`. If it fails or expires, nothing happens.
+
+**6. Webhook URL for renewals.** `Subscription.start!(..., status_url: my_webhook_url)` sends the first payment's notifications there and stores the URL on the subscription (`status_url` column), so every renewal charged by `charge_due!` uses it too. Without it the engine webhook is used.
+
+**7. Updating the payment method.** When a card expires or a charge keeps failing, let the customer replace the stored card or BLIK alias (or switch between card and BLIK):
+
+```ruby
+payment = subscription.update_payment_method!(
+  payment_method: :card, return_url: account_url,
+  psu: { IP: request.remote_ip, userAgent: request.user_agent }   # required for BLIK
+)
+redirect_to payment.redirect_url, allow_other_host: true          # BLIK: payment.charge_blik_code!(blik_code: ...)
+```
+
+Przelewy24 has no zero-amount card verification, so this is a normal customer-present payment of the subscription `amount`: for a `past_due` subscription it pays the overdue period; for an `active` one it pays the next period, which then starts when the current one ends (no days are lost). When it is verified the new card reference (or the BLIK alias) replaces the old one, the subscription becomes `active` with `failed_attempts` reset, and `subscription_payment_method_updated` is published next to `subscription_renewed`. An abandoned or rejected attempt changes nothing and does not count as a failed charge. It raises `Przelewy24Payment::Error` for `pending`/`canceled` subscriptions or while a renewal charge is in flight. Such payments have `payment.new_payment_method` set (`updates_payment_method?`). `psu`, `recurring` and, for BLIK, a fresh `alias_value` are stored on the subscription right away; renewals keep using the old `method_ref` until the update is verified. A pending update attempt blocks renewal charges until it settles or `Payment.expire_stale!` closes it (`ChargeDueSubscriptionsJob` runs it).
+
+React to lifecycle changes with instrumentation events (`subscription_activated`, `subscription_renewed`, `subscription_past_due`, `subscription_canceled`, `subscription_payment_method_updated`):
 
 ```ruby
 ActiveSupport::Notifications.subscribe("subscription_renewed.przelewy24") do |*, payload|
@@ -330,6 +356,69 @@ end
 ```
 
 Payment callbacks (`on_payment_verified`) also fire for subscription payments; there `payment.payable` is the `Subscription` and `payment.subscription.owner` is your record. Not supported: the BLIK alias update notification (its payload is not documented by Przelewy24); read aliases with `client.blik.aliases`.
+
+### Several Przelewy24 accounts
+
+One app can use many Przelewy24 merchant accounts at once (e.g. every tenant with its own shop, plus the platform's account as the global configuration). All accounts share the `przelewy24_*` tables.
+
+**Per-account configuration.** Build it with `Configuration.for_account`. Credentials come only from the arguments, never from ENV, and a blank one raises `ConfigurationError`. Every other setting (`environment`, `url_options`, `allowed_ips`, country, language, timeouts, logger, `max_failed_attempts`, `retry_interval`) is copied from the global configuration (or `base:`). Callbacks, `parent_controller` and `configuration_for` are always read from the global configuration.
+
+```ruby
+config = Przelewy24Payment::Configuration.for_account(
+  merchant_id: school.p24_merchant_id, pos_id: school.p24_pos_id,   # pos_id defaults to merchant_id
+  api_key: school.p24_api_key, crc_key: school.p24_crc_key
+)
+config.environment = :sandbox   # optional per-account override
+```
+
+**Resolver.** Tell the gem which account a record belongs to; return `nil` for the global account:
+
+```ruby
+config.configuration_for = lambda do |record|
+  # Payments and subscriptions remember their account: use it when known.
+  merchant_id = record.try(:merchant_id)
+  next School.find_by(p24_merchant_id: merchant_id)&.przelewy24_configuration if merchant_id  # nil => global
+
+  school = case record
+           when Przelewy24Payment::Payment then record.business_owner&.school
+           when Przelewy24Payment::Subscription then record.owner&.school
+           when Order then record.school   # the payable/owner you pass to start!
+           end
+  school&.przelewy24_configuration   # nil => global (platform) account
+end
+```
+
+The record is a `Payment`, a `Subscription`, or the payable/owner you pass to `Payment.start!` / `Subscription.start!`. It is used by `Payment.start!`, `Subscription.start!`, `#charge!`, `Subscription.charge_due!` and `ChargeDueSubscriptionsJob`, renewals (`register_and_charge!`), `charge_blik_code!`, `charge_blik_alias!`, `charge_card!`, `settle!`, `reconcile!`, `redirect_url` (gateway host of the account's environment), `Refund.request!`, the card reference lookup on activation, and the signature checks of both webhooks. An explicit `client:` argument always wins. `Przelewy24Payment.configuration_for(record)` and `Przelewy24Payment.client_for(record)` give you the same resolution. A resolver that raises makes the webhook answer `500` (Przelewy24 retries) and counts as a failed charge in `charge!`.
+
+**Which account registered a payment.** `payment.merchant_id` and `payment.pos_id` are stored at registration, so the resolver can find the right keys even after a tenant rotates keys or switches accounts. A subscription stores the account that holds its card reference or BLIK alias in `subscription.merchant_id` / `pos_id`; those references only work on that account, so a renewal resolved to a different merchant is refused (counted as a failed charge) and the customer has to `update_payment_method!` on the new account. Keep the old account resolvable for webhooks of payments it registered.
+
+**Webhooks.** The engine looks the payment up by `sessionId` first and checks the signature and `merchantId` with that payment's account. Callbacks are global; route inside them with `payment.business_owner`:
+
+```ruby
+config.on_payment_verified = lambda do |payment|
+  case payment.business_owner          # the payable, or a subscription's owner
+  when Order then payment.business_owner.mark_paid!(payment)
+  when Enrollment then payment.business_owner.extend_access!(payment)
+  when nil then Rails.logger.warn("P24 payment #{payment.id} has no owner any more")
+  end
+end
+```
+
+`payment.subscription` is non-nil for subscription payments; `payment.payable_type` / `subscription.owner_type` tell the types apart without loading them.
+
+### Settling without a webhook
+
+If notifications were lost (wrong `url_options`, downtime longer than Przelewy24 retries), settle a payment from the API, e.g. from an admin "check in Przelewy24" button:
+
+```ruby
+payment.reconcile!   # => :settled, :failed, :already_settled or :not_paid
+```
+
+It reads `transaction/by/sessionId`; when Przelewy24 reports the transaction paid it verifies it (`transaction/verify`) and runs the callbacks through the same locked path as the webhook, so a webhook arriving at the same time cannot double-process it. `:already_settled` also delivers a callback that previously failed. Uses the payment's account (resolver) unless you pass `client:`.
+
+### Deleting payables
+
+`Przelewy24Payment::Payable` lets you destroy a record whose payments are all unpaid (`pending`, `failed`, `expired`): those attempts are destroyed with it. A record with a `verified` payment raises `ActiveRecord::DeleteRestrictionError` (refunds are kept on verified payments). Note that a pending attempt could still be completed by the customer; its notification then gets `404` and the transaction is never verified, so Przelewy24 does not settle it. If a payable is removed without callbacks (`delete`), a late notification for its payment is still verified and answered `200`, but the callback is skipped.
 
 ### Refunds
 
@@ -350,7 +439,7 @@ client.transactions.find_by_session_id("ABC")
 
 ### Instrumentation
 
-`ActiveSupport::Notifications` events: `request.przelewy24`, `payment_verified.przelewy24`, `payment_failed.przelewy24`, `refund_completed.przelewy24`, `refund_failed.przelewy24`, `subscription_activated.przelewy24`, `subscription_renewed.przelewy24`, `subscription_past_due.przelewy24`, `subscription_canceled.przelewy24`. Secrets (`sign`, `crc_key`, `api_key`) are added to `filter_parameters`.
+`ActiveSupport::Notifications` events: `request.przelewy24`, `payment_verified.przelewy24`, `payment_failed.przelewy24`, `refund_completed.przelewy24`, `refund_failed.przelewy24`, `subscription_activated.przelewy24`, `subscription_renewed.przelewy24`, `subscription_past_due.przelewy24`, `subscription_canceled.przelewy24`, `subscription_payment_method_updated.przelewy24`. Secrets (`sign`, `crc_key`, `api_key`) are added to `filter_parameters`.
 
 `payment_verified` and `payment_failed` are published right after the callback succeeds (payload: `payment:`), `refund_*` events carry `refund:`.
 
@@ -368,6 +457,15 @@ post "/przelewy24/webhooks/status", params: payload, as: :json
 ```
 
 In development expose the app with a tunnel (ngrok, cloudflared) and set `url_options` to its host.
+
+## Upgrading from 2.0
+
+```bash
+bin/rails generate przelewy24_payment:upgrade
+bin/rails db:migrate
+```
+
+This adds `merchant_id`, `pos_id` and `new_payment_method` to `przelewy24_payments` and `status_url`, `merchant_id`, `pos_id` to `przelewy24_subscriptions`. 2.0.1 runs without them (the account is simply not recorded), but `status_url:` and `update_payment_method!` need them. Behavior changes: a payable with only unpaid attempts can now be destroyed (before: `DeleteRestrictionError`), and webhook signatures are checked after the payment lookup, so an unknown `sessionId` answers `404` even when the signature is wrong.
 
 ## Upgrading from 0.x / 1.x
 

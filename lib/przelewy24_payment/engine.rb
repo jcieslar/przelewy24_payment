@@ -10,6 +10,7 @@ module Przelewy24Payment
 
     generators do
       require "generators/przelewy24_payment/install/install_generator"
+      require "generators/przelewy24_payment/upgrade/upgrade_generator"
     end
   end
 end

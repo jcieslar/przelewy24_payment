@@ -30,6 +30,20 @@ module Przelewy24Payment
       Client.new(configuration)
     end
 
+    # Configuration of the account that owns `record`: whatever
+    # config.configuration_for returns for it, or the global configuration when
+    # the resolver is not set or returns nil. `record` is a Payment, a
+    # Subscription, or the payable/owner passed to Payment.start! or
+    # Subscription.start!.
+    def configuration_for(record)
+      resolver = configuration.configuration_for
+      (resolver && record && resolver.call(record)) || configuration
+    end
+
+    def client_for(record)
+      Client.new(configuration_for(record))
+    end
+
     def reset_configuration!
       @configuration = Configuration.new
     end

@@ -1,0 +1,16 @@
+class AddPrzelewy24Accounts < ActiveRecord::Migration<%= migration_version %>
+  def change
+    # Account that registered each payment, and the method a payment-method update stores.
+    add_column :przelewy24_payments, :merchant_id, :bigint
+    add_column :przelewy24_payments, :pos_id, :bigint
+    add_column :przelewy24_payments, :new_payment_method, :string
+    add_index :przelewy24_payments, :merchant_id
+
+    return unless table_exists?(:przelewy24_subscriptions)
+
+    # Webhook URL for renewals, and the account holding the stored card/alias.
+    add_column :przelewy24_subscriptions, :status_url, :string
+    add_column :przelewy24_subscriptions, :merchant_id, :bigint
+    add_column :przelewy24_subscriptions, :pos_id, :bigint
+  end
+end

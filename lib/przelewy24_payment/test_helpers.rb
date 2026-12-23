@@ -7,7 +7,8 @@ module Przelewy24Payment
   module TestHelpers
     module_function
 
-    def status_payload(payment, order_id: 123_456, method_id: 25, configuration: Przelewy24Payment.configuration)
+    def status_payload(payment, order_id: 123_456, method_id: 25,
+                       configuration: Przelewy24Payment.configuration_for(payment))
       attrs = {
         "merchantId" => configuration.merchant_id, "posId" => configuration.pos_id,
         "sessionId" => payment.session_id, "amount" => payment.amount,

@@ -12,10 +12,14 @@ class CreatePrzelewy24Payments < ActiveRecord::Migration<%= migration_version %>
       t.json :payload
       t.datetime :verified_at
       t.datetime :notified_at
+      t.bigint :merchant_id
+      t.bigint :pos_id
+      t.string :new_payment_method
       t.timestamps
     end
 
     add_index :przelewy24_payments, :session_id, unique: true
     add_index :przelewy24_payments, :p24_order_id
+    add_index :przelewy24_payments, :merchant_id
   end
 end
