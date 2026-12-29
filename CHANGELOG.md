@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.0.3
 
 - The gem depends on the Rails frameworks it uses (`railties`, `actionpack`, `activerecord`, `activejob`,
   `activesupport`) instead of the whole `rails` meta-gem. Apps no longer pull in Action Cable, Action Mailbox,
