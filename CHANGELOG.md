@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.3
+
+- The gem depends on the Rails frameworks it uses (`railties`, `actionpack`, `activerecord`, `activejob`,
+  `activesupport`) instead of the whole `rails` meta-gem. Apps no longer pull in Action Cable, Action Mailbox,
+  Action Mailer, Active Storage or Action Text through this gem.
+- Development lockfile updated to patched versions (Rails 8.1.4.1, rack 3.2.9, nokogiri 1.20.0, loofah 2.25.3,
+  rails-html-sanitizer 1.7.2, crass 1.0.10, addressable 2.10.0, sqlite3 2.12.0).
+
 ## 2.0.2
 
 - Fix: a renewal payment (`Payment.create_for!`, used by `Subscription#charge!` and `.charge_due!`)
